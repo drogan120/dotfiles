@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -gt 1 ]]; then
+    echo "Usage: video_compress [video_file|--cleanup]" >&2
+    exit 1
+fi
+
+compress() {
+local input=$1 dir name output
+if [[ ! -f "$input" ]]; then
+    echo "File not found: $input" >&2
+    exit 1
+fi
+
+dir=$(dirname -- "$input")
+name=$(basename -- "$input")
+if [[ "$name" == *.* && "$name" != .* ]]; then
+    name=${name%.*}
+fi
+output="$dir/${name}_compressed.mp4"
+
+if [[ -e "$output" ]]; then
+    echo "Output already exists; not overwriting: $output" >&2
+    exit 1
+fi
+
+ffmpeg -hide_banner -n -i "$input" -map 0:v:0 -map '0:a?' \
+    -c:v libx264 -preset medium -crf 28 -pix_fmt yuv420p \
+    -c:a aac -b:a 96k -movflags +faststart "$output"
+echo "Completed: $output"
+}
+
+if [[ $# -eq 1 && "$1" != "--cleanup" ]]; then
+    compress "$1"
+    exit
+fi
+
+directory="$HOME/Videos/Screencasts"
+if [[ ! -d "$directory" ]]; then
+    echo "Directory not found: $directory" >&2
+    exit 1
+fi
+echo "Searching for videos in: $directory"
+cd -- "$directory"
+
+if [[ ${1:-} == "--cleanup" ]]; then
+    files=()
+    while IFS= read -r -d '' file; do
+        files+=("$file")
+    done < <(find . -maxdepth 1 -type f \( -iname '*.mp4' -o -iname '*.webm' \) -mmin +10080 -print0)
+
+    if [[ ${#files[@]} -eq 0 ]]; then
+        echo "No videos older than 7 days."
+        exit 0
+    fi
+
+    printf 'Videos to delete (%d files):\n' "${#files[@]}"
+    printf '  %q\n' "${files[@]}"
+    total_bytes=0
+    for file in "${files[@]}"; do
+        bytes=$(stat -c '%s' -- "$file")
+        total_bytes=$((total_bytes + bytes))
+    done
+    printf 'Total file size: %s\n' "$(numfmt --to=iec-i --suffix=B "$total_bytes")"
+    read -r -p 'Delete all files listed above? [y/N] ' answer
+    if [[ "$answer" != [yY] ]]; then
+        echo "Deletion cancelled."
+        exit 0
+    fi
+    rm -- "${files[@]}"
+    echo "Deleted ${#files[@]} videos (total size: $(numfmt --to=iec-i --suffix=B "$total_bytes"))."
+    exit 0
+fi
+
+count=0
+while IFS= read -r -d '' entry; do
+    input=${entry#*$'\t'}
+    name=${input##*/}
+    name=${name%.*}
+    [[ "$name" == *_compressed ]] && continue
+    [[ -e "./${name}_compressed.mp4" ]] && continue
+    compress "$input"
+    count=$((count + 1))
+    [[ $count -ge 3 ]] && break
+done < <(find . -maxdepth 1 -type f \( -iname '*.mp4' -o -iname '*.webm' \) -printf '%T@\t%p\0' | sort -z -nr)
+
+if [[ $count -eq 0 ]]; then
+    echo "No videos to compress in this directory."
+fi
